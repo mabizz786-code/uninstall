@@ -135,15 +135,28 @@ class LeftoverScanner:
         (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node"),
     ]
 
-    BLACKLIST = [
-        "Windows", "Microsoft", "System32", "Users", "Common Files", "Temp"
+    # Critical system paths that should NEVER be scanned or touched
+    BLACKLIST_PATHS = [
+        "Windows", "System32", "SysWOW64", "Program Files\\Common Files",
+        "Program Files (x86)\\Common Files", "Users\\Public", "Microsoft",
+        "Boot", "Recovery", "System Volume Information"
+    ]
+
+    # Publishers that are generally system-critical and should be handled with extreme care
+    PROTECTED_PUBLISHERS = [
+        "Microsoft Corporation", "Microsoft", "Intel", "AMD", "NVIDIA", "Driver"
     ]
 
     @staticmethod
     def scan(app_name, publisher=""):
         leftovers = {"files": [], "registry": []}
+        
+        # Safety Check: If publisher is system-critical, be extremely conservative
+        is_protected = any(p.lower() in publisher.lower() for p in LeftoverScanner.PROTECTED_PUBLISHERS)
+        
         search_terms = [app_name.lower()]
-        if publisher:
+        # Do not use publisher as a search term if it's too broad (like "Microsoft")
+        if publisher and not is_protected:
             search_terms.append(publisher.lower())
 
         # Scan File System
@@ -153,10 +166,15 @@ class LeftoverScanner:
             
             try:
                 for item in base_path.iterdir():
-                    if any(black in item.name for black in LeftoverScanner.BLACKLIST):
+                    # Robust path blacklisting
+                    if any(black.lower() in str(item).lower() for black in LeftoverScanner.BLACKLIST_PATHS):
                         continue
                     
+                    # Heuristic: folder name must contain the app name
                     if any(term in item.name.lower() for term in search_terms):
+                        # Final check: Don't target root level common folders
+                        if item.name.lower() in ["software", "microsoft", "temp"]:
+                            continue
                         leftovers["files"].append(str(item))
             except PermissionError:
                 continue
@@ -170,6 +188,10 @@ class LeftoverScanner:
                         try:
                             subkey_name = winreg.EnumKey(key, i)
                             if any(term in subkey_name.lower() for term in search_terms):
+                                # Safety: Never target "Microsoft" keys directly in Software hives
+                                if subkey_name.lower() == "microsoft":
+                                    continue
+                                    
                                 leftovers["registry"].append({
                                     "hive": "HKCU" if hive == winreg.HKEY_CURRENT_USER else "HKLM",
                                     "path": f"{path}\\{subkey_name}"
